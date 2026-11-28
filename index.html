@@ -11,9 +11,19 @@
   h1 { font-size:18px; color:#1f2937; }
   .sub { font-size:11px; color:#9ca3af; margin-top:2px; }
   .top-bar { display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:8px; }
+  .btn-group { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
   .btn-export { display:inline-flex; align-items:center; gap:6px; padding:8px 18px; font-size:13px; font-weight:700; border:none; border-radius:8px; cursor:pointer; background:#059669; color:#fff; box-shadow:0 1px 3px rgba(0,0,0,0.12); transition:background 0.15s; }
-  .btn-export:hover { background:#047857; }
+  .btn-export:hover { opacity:0.9; }
+  .btn-export:disabled { opacity:0.5; cursor:not-allowed; }
   .btn-export svg { width:16px; height:16px; }
+  .btn-save { background:#2563eb; }
+  .btn-save:hover { background:#1d4ed8; }
+  .btn-reload { background:#6b7280; }
+  .btn-reload:hover { background:#4b5563; }
+  .sync-status { font-size:11px; margin-top:4px; font-weight:600; }
+  .sync-saved { color:#059669; }
+  .sync-unsaved { color:#f59e0b; }
+  .sync-error { color:#ef4444; }
   .tabs { display:flex; gap:4px; margin-top:12px; }
   .tab { padding:8px 16px; border-radius:8px 8px 0 0; font-size:13px; font-weight:700; cursor:pointer; border:1px solid transparent; background:#e5e7eb; color:#9ca3af; position:relative; }
   .tab.active { background:#fff; color:#db2777; border:1px solid #e5e7eb; border-bottom:1px solid #fff; z-index:2; }
@@ -71,7 +81,13 @@
   .tfoot-bar { padding:10px 12px; border-top:1px solid #f3f4f6; }
   .toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:#065f46; color:#fff; padding:10px 24px; border-radius:10px; font-size:13px; font-weight:600; box-shadow:0 4px 16px rgba(0,0,0,0.18); z-index:999; display:none; align-items:center; gap:6px; }
   .toast.show { display:flex; animation: fadeInUp 0.3s ease; }
+  .toast.toast-warn { background:#92400e; }
+  .toast.toast-err { background:#991b1b; }
   @keyframes fadeInUp { from { opacity:0; transform:translateX(-50%) translateY(12px); } to { opacity:1; transform:translateX(-50%) translateY(0); } }
+  .loading-overlay { position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(255,255,255,0.85); display:flex; align-items:center; justify-content:center; z-index:1000; flex-direction:column; gap:12px; }
+  .loading-overlay .spinner { width:36px; height:36px; border:4px solid #e5e7eb; border-top-color:#2563eb; border-radius:50%; animation:spin 0.8s linear infinite; }
+  .loading-overlay p { font-size:14px; font-weight:600; color:#374151; }
+  @keyframes spin { to { transform:rotate(360deg); } }
   @media(max-width:700px){
     .summary-grid { grid-template-columns:1fr; }
     .top-bar { flex-direction:column; }
@@ -80,15 +96,25 @@
 </head>
 <body>
 
+<div class="loading-overlay" id="loadingOverlay" style="display:none">
+  <div class="spinner"></div>
+  <p id="loadingText">從 Google Sheet 載入資料中⋯</p>
+</div>
+
 <div class="top-bar">
   <div>
     <h1>📸 PBBB Album Incentive — HR 計算表</h1>
     <p class="sub">2026年12月1日 — 2027年1月3日</p>
+    <p class="sync-status" id="syncStatus"></p>
   </div>
-  <button class="btn-export" onclick="exportExcel()">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 18 15 15"/></svg>
-    匯出 Excel
-  </button>
+  <div class="btn-group">
+    <button class="btn-export btn-save" id="btnSave" onclick="saveData()">💾 儲存</button>
+    <button class="btn-export btn-reload" onclick="loadData()">⟳ 重新載入</button>
+    <button class="btn-export" onclick="exportExcel()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 18 15 15"/></svg>
+      匯出 Excel
+    </button>
+  </div>
 </div>
 
 <div class="tabs">
@@ -176,12 +202,119 @@
   </div>
 </div>
 
-<div class="toast" id="toast">✅ Excel 已匯出！</div>
+<div class="toast" id="toast"></div>
 
 <script>
-let dailyRows = [];
-let nextId = 1;
-let photographerNames = {};
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwjdu4Tcrm2sQCKp3gLb3yga4VvsKtl1qQ1R2B-aqSN7LXEPU6ZZzrTSLRjBsXmQz0/exec';
+
+var dailyRows = [];
+var nextId = 1;
+var photographerNames = {};
+var dirty = false;
+var lastSavedTime = null;
+
+function markDirty() {
+  dirty = true;
+  updateSyncStatus();
+}
+
+function updateSyncStatus() {
+  var el = document.getElementById('syncStatus');
+  if (!SCRIPT_URL) {
+    el.className = 'sync-status sync-error';
+    el.textContent = '⚠️ 未設定 SCRIPT_URL';
+    return;
+  }
+  if (dirty) {
+    el.className = 'sync-status sync-unsaved';
+    el.textContent = '⏳ 有未儲存嘅變更';
+  } else if (lastSavedTime) {
+    el.className = 'sync-status sync-saved';
+    el.textContent = '✅ 已儲存 — ' + lastSavedTime;
+  } else {
+    el.className = 'sync-status sync-saved';
+    el.textContent = '✅ 已載入';
+  }
+}
+
+async function saveData() {
+  if (!SCRIPT_URL) { showToast('⚠️ 未設定 SCRIPT_URL', 'warn'); return; }
+  var btn = document.getElementById('btnSave');
+  btn.disabled = true;
+  btn.textContent = '⏳ 儲存中...';
+
+  var payload = { dailyRows: dailyRows, photographerNames: photographerNames };
+
+  try {
+    await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify(payload), mode: 'no-cors' });
+    dirty = false;
+    lastSavedTime = new Date().toLocaleTimeString('zh-HK');
+    updateSyncStatus();
+    showToast('✅ 已儲存到 Google Sheet！');
+  } catch (err) {
+    console.error('Save error:', err);
+    showToast('⚠️ 儲存失敗，請檢查網絡', 'err');
+  }
+
+  btn.disabled = false;
+  btn.textContent = '💾 儲存';
+}
+
+async function loadData() {
+  if (!SCRIPT_URL) {
+    showToast('⚠️ 未設定 SCRIPT_URL', 'warn');
+    if (dailyRows.length === 0) addDailyRowSilent();
+    updateSyncStatus();
+    return;
+  }
+
+  document.getElementById('loadingOverlay').style.display = 'flex';
+  document.getElementById('loadingText').textContent = '從 Google Sheet 載入資料中⋯';
+
+  try {
+    var res = await fetch(SCRIPT_URL);
+    var data = await res.json();
+
+    if (data.dailyRows && data.dailyRows.length > 0) {
+      dailyRows = data.dailyRows.map(function(r) {
+        return {
+          id: parseInt(r.id) || 1,
+          date: r.date || '',
+          revenue: r.revenue || '',
+          bookings: r.bookings || '',
+          a1980: r.a1980 || '',
+          a1500: r.a1500 || '',
+          addon1688: r.addon1688 || '',
+          crown1438: r.crown1438 || '',
+          rov1688: r.rov1688 || '',
+          rov1299: r.rov1299 || ''
+        };
+      });
+      nextId = Math.max.apply(null, dailyRows.map(function(r) { return r.id; })) + 1;
+    } else {
+      dailyRows = [];
+      addDailyRowSilent();
+    }
+
+    if (data.photographerNames) {
+      photographerNames = data.photographerNames;
+    } else {
+      photographerNames = {};
+    }
+
+    dirty = false;
+    renderAll();
+    updateSyncStatus();
+    showToast('📂 已從 Google Sheet 載入資料！');
+  } catch (err) {
+    console.error('Load error:', err);
+    showToast('⚠️ 載入失敗，請檢查網絡 / Script URL', 'err');
+    if (dailyRows.length === 0) addDailyRowSilent();
+    updateSyncStatus();
+  }
+
+  document.getElementById('loadingOverlay').style.display = 'none';
+}
 
 function getTier(perCap) {
   if (!perCap || perCap <= 0) return { tier: '-', comm: 0, cls: '' };
@@ -199,50 +332,64 @@ function getTierDisplay(perCap) {
   return { tier: 'Base', comm: 40, cls: 'tier-base' };
 }
 
+function addDailyRowSilent() {
+  dailyRows.push({ id: nextId++, date:'', revenue:'', bookings:'', a1980:'', a1500:'', addon1688:'', crown1438:'', rov1688:'', rov1299:'' });
+  renderSheet1();
+}
+
 function addDailyRow() {
   dailyRows.push({ id: nextId++, date:'', revenue:'', bookings:'', a1980:'', a1500:'', addon1688:'', crown1438:'', rov1688:'', rov1299:'' });
+  markDirty();
   renderSheet1();
 }
 
 function removeDailyRow(id) {
   if (dailyRows.length <= 1) return;
-  dailyRows = dailyRows.filter(r => r.id !== id);
+  dailyRows = dailyRows.filter(function(r) { return r.id !== id; });
+  markDirty();
   renderAll();
 }
 
 function updateDaily(id, field, val) {
-  const row = dailyRows.find(r => r.id === id);
+  var row = dailyRows.find(function(r) { return r.id === id; });
   if (row) row[field] = val;
+  markDirty();
   renderAll();
 }
 
+function updatePhotographer(key, val) {
+  photographerNames[key] = val;
+  markDirty();
+  renderSheet2();
+}
+
 function computeRow(row) {
-  const rev = parseFloat(row.revenue) || 0;
-  const bk = parseFloat(row.bookings) || 0;
-  const pc = bk > 0 ? rev / bk : 0;
-  const t = getTierDisplay(pc > 0 ? pc : null);
-  const tClean = getTier(pc > 0 ? pc : null);
-  const albumCount = (parseInt(row.a1980)||0) + (parseInt(row.a1500)||0) + (parseInt(row.addon1688)||0) + (parseInt(row.crown1438)||0);
-  const rovCount = (parseInt(row.rov1688)||0) + (parseInt(row.rov1299)||0);
-  const albumComm = albumCount * tClean.comm;
-  const rovTeamHalf = Math.floor(rovCount * tClean.comm / 2);
-  const rovPhoto = Math.floor(rovCount * tClean.comm / 2);
-  const pbbbTeam = albumComm + rovTeamHalf;
-  const totalPayout = pbbbTeam + rovPhoto;
-  return { pc, t, tClean, albumComm, rovTeamHalf, rovPhoto, pbbbTeam, totalPayout };
+  var rev = parseFloat(row.revenue) || 0;
+  var bk = parseFloat(row.bookings) || 0;
+  var pc = bk > 0 ? rev / bk : 0;
+  var t = getTierDisplay(pc > 0 ? pc : null);
+  var tClean = getTier(pc > 0 ? pc : null);
+  var albumCount = (parseInt(row.a1980)||0) + (parseInt(row.a1500)||0) + (parseInt(row.addon1688)||0) + (parseInt(row.crown1438)||0);
+  var rovCount = (parseInt(row.rov1688)||0) + (parseInt(row.rov1299)||0);
+  var albumComm = albumCount * tClean.comm;
+  var rovTeamHalf = Math.floor(rovCount * tClean.comm / 2);
+  var rovPhoto = Math.floor(rovCount * tClean.comm / 2);
+  var pbbbTeam = albumComm + rovTeamHalf;
+  var totalPayout = pbbbTeam + rovPhoto;
+  return { pc:pc, t:t, tClean:tClean, albumComm:albumComm, rovTeamHalf:rovTeamHalf, rovPhoto:rovPhoto, pbbbTeam:pbbbTeam, totalPayout:totalPayout };
 }
 
 function mkInp(type, val, id, field, cls) {
-  const extra = cls ? ' class="'+cls+'"' : '';
+  var extra = cls ? ' class="'+cls+'"' : '';
   if (type === 'date') return '<input type="date" value="'+val+'" onchange="updateDaily('+id+',\''+field+'\',this.value)"'+extra+'>';
   return '<input type="number" min="0" value="'+val+'" onchange="updateDaily('+id+',\''+field+'\',this.value)" placeholder="0"'+extra+'>';
 }
 
 function renderSheet1() {
-  let html = '';
-  let sumRov = 0, sumTeam = 0, sumPay = 0;
-  dailyRows.forEach(row => {
-    const c = computeRow(row);
+  var html = '';
+  var sumRov = 0, sumTeam = 0, sumPay = 0;
+  dailyRows.forEach(function(row) {
+    var c = computeRow(row);
     sumRov += c.rovPhoto; sumTeam += c.pbbbTeam; sumPay += c.totalPayout;
     html += '<tr>';
     html += '<td><button class="btn-del" onclick="removeDailyRow('+row.id+')">✕</button></td>';
@@ -270,31 +417,26 @@ function renderSheet1() {
 }
 
 function getRovingRows() {
-  const rows = [];
-  dailyRows.forEach(row => {
+  var rows = [];
+  dailyRows.forEach(function(row) {
     if (!row.date) return;
-    const c = computeRow(row);
-    const n1688 = parseInt(row.rov1688) || 0;
-    const n1299 = parseInt(row.rov1299) || 0;
-    for (let i = 0; i < n1688; i++) {
+    var c = computeRow(row);
+    var n1688 = parseInt(row.rov1688) || 0;
+    var n1299 = parseInt(row.rov1299) || 0;
+    for (var i = 0; i < n1688; i++) {
       rows.push({ key: row.id+'-1688-'+i, date: row.date, price: '$1,688', t: c.t, tClean: c.tClean, comm: c.tClean.comm, receive: c.tClean.comm > 0 ? Math.floor(c.tClean.comm/2) : 0 });
     }
-    for (let i = 0; i < n1299; i++) {
+    for (var i = 0; i < n1299; i++) {
       rows.push({ key: row.id+'-1299-'+i, date: row.date, price: '$1,299', t: c.t, tClean: c.tClean, comm: c.tClean.comm, receive: c.tClean.comm > 0 ? Math.floor(c.tClean.comm/2) : 0 });
     }
   });
   return rows;
 }
 
-function updatePhotographer(key, val) {
-  photographerNames[key] = val;
-  renderSheet2();
-}
-
 function renderSheet2() {
-  const rows = getRovingRows();
-  const missing = rows.filter(r => !photographerNames[r.key] || photographerNames[r.key].trim() === '').length;
-  const badge = document.getElementById('missingBadge');
+  var rows = getRovingRows();
+  var missing = rows.filter(function(r) { return !photographerNames[r.key] || photographerNames[r.key].trim() === ''; }).length;
+  var badge = document.getElementById('missingBadge');
   if (missing > 0) { badge.style.display = 'flex'; badge.textContent = missing; }
   else { badge.style.display = 'none'; }
   if (rows.length === 0) {
@@ -311,10 +453,10 @@ function renderSheet2() {
   } else {
     document.getElementById('sheet2Warn').style.display = 'none';
   }
-  let html = '';
-  rows.forEach((r, idx) => {
-    const hasName = photographerNames[r.key] && photographerNames[r.key].trim();
-    const inputCls = hasName ? 'input-ok' : 'input-warn';
+  var html = '';
+  rows.forEach(function(r, idx) {
+    var hasName = photographerNames[r.key] && photographerNames[r.key].trim();
+    var inputCls = hasName ? 'input-ok' : 'input-warn';
     html += '<tr style="background:'+ (!hasName ? '#fffbeb' : '') +'">';
     html += '<td class="text-gray">'+(idx+1)+'</td>';
     html += '<td class="bold">'+r.date+'</td>';
@@ -326,21 +468,21 @@ function renderSheet2() {
     html += '</tr>';
   });
   document.getElementById('sheet2Body').innerHTML = html;
-  const summary = {};
-  rows.forEach(r => {
-    const name = photographerNames[r.key];
+  var summary = {};
+  rows.forEach(function(r) {
+    var name = photographerNames[r.key];
     if (name && name.trim() && r.receive > 0) {
       if (!summary[name.trim()]) summary[name.trim()] = 0;
       summary[name.trim()] += r.receive;
     }
   });
-  const names = Object.keys(summary);
+  var names = Object.keys(summary);
   if (names.length > 0) {
     document.getElementById('sheet2Summary').style.display = '';
-    names.sort((a,b) => summary[b] - summary[a]);
-    let total = 0;
-    let shtml = '';
-    names.forEach(n => {
+    names.sort(function(a,b) { return summary[b] - summary[a]; });
+    var total = 0;
+    var shtml = '';
+    names.forEach(function(n) {
       total += summary[n];
       shtml += '<div class="summary-card"><span class="name">'+n+'</span><span class="amt">$'+summary[n]+'</span></div>';
     });
@@ -364,29 +506,42 @@ function switchTab(n) {
   document.getElementById('panel2').style.display = n===2 ? '' : 'none';
 }
 
-function showToast(msg) {
-  const t = document.getElementById('toast');
+function showToast(msg, type) {
+  var t = document.getElementById('toast');
   t.textContent = msg;
-  t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 2500);
+  t.className = 'toast show';
+  if (type === 'warn') t.className += ' toast-warn';
+  if (type === 'err') t.className += ' toast-err';
+  setTimeout(function() { t.className = 'toast'; }, 3000);
 }
 
-/* ========== EXPORT EXCEL ========== */
-function exportExcel() {
-  const wb = XLSX.utils.book_new();
+document.addEventListener('keydown', function(e) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+    e.preventDefault();
+    saveData();
+  }
+});
 
-  // --- Sheet 1: BBB Team Daily ---
-  const s1Header = [
+window.addEventListener('beforeunload', function(e) {
+  if (dirty) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+function exportExcel() {
+  var wb = XLSX.utils.book_new();
+  var s1Header = [
     '日期','營業額','Booking','Per Cap','Tier','$/本',
     '$1,980 Album/Storybook','$1,500 Album/Storybook','$1,688 Add-on Album/Storybook','$1,438 Crown',
     '$1,688 Roving BBB Album','$1,299 Roving BBB Album',
     'Roving BBB Album → 攝影師','PBBB Team','總支出'
   ];
-  const s1Data = [s1Header];
-  let sumRov=0, sumTeam=0, sumPay=0;
+  var s1Data = [s1Header];
+  var sumRov=0, sumTeam=0, sumPay=0;
 
-  dailyRows.forEach(row => {
-    const c = computeRow(row);
+  dailyRows.forEach(function(row) {
+    var c = computeRow(row);
     sumRov += c.rovPhoto; sumTeam += c.pbbbTeam; sumPay += c.totalPayout;
     s1Data.push([
       row.date || '',
@@ -407,16 +562,9 @@ function exportExcel() {
     ]);
   });
 
-  // 合計行
   s1Data.push([]);
-  s1Data.push([
-    '','','','','','','','','','','','','合計',
-    sumRov > 0 ? sumRov : '',
-    sumTeam > 0 ? sumTeam : '',
-    sumPay > 0 ? sumPay : ''
-  ]);
-
-  // Tier 規則說明
+  s1Data.push(['','','','','','','','','','','','','合計',
+    sumRov > 0 ? sumRov : '', sumTeam > 0 ? sumTeam : '', sumPay > 0 ? sumPay : '']);
   s1Data.push([]);
   s1Data.push(['Tier 規則：']);
   s1Data.push(['Base: Per Cap < $1,500 → $40/本']);
@@ -424,70 +572,49 @@ function exportExcel() {
   s1Data.push(['Tier 2: Per Cap ≥ $1,800 → $60/本']);
   s1Data.push(['Tier 3: Per Cap ≥ $2,000 → $70/本']);
 
-  const ws1 = XLSX.utils.aoa_to_sheet(s1Data);
-
-  // 設定欄寬
-  ws1['!cols'] = [
-    {wch:12},{wch:10},{wch:9},{wch:9},{wch:8},{wch:7},
-    {wch:14},{wch:14},{wch:18},{wch:10},
-    {wch:14},{wch:14},
-    {wch:16},{wch:12},{wch:10}
-  ];
-
+  var ws1 = XLSX.utils.aoa_to_sheet(s1Data);
+  ws1['!cols'] = [{wch:12},{wch:10},{wch:9},{wch:9},{wch:8},{wch:7},{wch:14},{wch:14},{wch:18},{wch:10},{wch:14},{wch:14},{wch:16},{wch:12},{wch:10}];
   XLSX.utils.book_append_sheet(wb, ws1, 'BBB Team Daily');
 
-  // --- Sheet 2: Roving 攝影師明細 ---
-  const rovRows = getRovingRows();
-  const s2Header = ['#','日期','產品','Tier','佣金率','攝影師名','攝影師實收（50%）'];
-  const s2Data = [s2Header];
+  var rovRows = getRovingRows();
+  var s2Header = ['#','日期','產品','Tier','佣金率','攝影師名','攝影師實收（50%）'];
+  var s2Data = [s2Header];
 
-  rovRows.forEach((r, idx) => {
-    s2Data.push([
-      idx + 1,
-      r.date,
-      r.price + ' Roving BBB Album',
-      r.tClean.tier !== '-' ? r.tClean.tier : '',
-      r.comm > 0 ? r.comm : '',
-      (photographerNames[r.key] || '').trim(),
-      r.receive > 0 ? r.receive : ''
-    ]);
+  rovRows.forEach(function(r, idx) {
+    s2Data.push([idx+1, r.date, r.price+' Roving BBB Album',
+      r.tClean.tier !== '-' ? r.tClean.tier : '', r.comm > 0 ? r.comm : '',
+      (photographerNames[r.key]||'').trim(), r.receive > 0 ? r.receive : '']);
   });
 
-  // 攝影師總結
-  const summary = {};
-  rovRows.forEach(r => {
-    const name = photographerNames[r.key];
+  var summaryObj = {};
+  rovRows.forEach(function(r) {
+    var name = photographerNames[r.key];
     if (name && name.trim() && r.receive > 0) {
-      if (!summary[name.trim()]) summary[name.trim()] = 0;
-      summary[name.trim()] += r.receive;
+      if (!summaryObj[name.trim()]) summaryObj[name.trim()] = 0;
+      summaryObj[name.trim()] += r.receive;
     }
   });
-  const sNames = Object.keys(summary).sort((a,b) => summary[b] - summary[a]);
+  var sNames = Object.keys(summaryObj).sort(function(a,b) { return summaryObj[b] - summaryObj[a]; });
   if (sNames.length > 0) {
     s2Data.push([]);
     s2Data.push(['攝影師佣金總結']);
     s2Data.push(['攝影師','佣金合計']);
-    let sTotal = 0;
-    sNames.forEach(n => {
-      sTotal += summary[n];
-      s2Data.push([n, summary[n]]);
-    });
+    var sTotal = 0;
+    sNames.forEach(function(n) { sTotal += summaryObj[n]; s2Data.push([n, summaryObj[n]]); });
     s2Data.push(['合計', sTotal]);
   }
 
-  const ws2 = XLSX.utils.aoa_to_sheet(s2Data);
+  var ws2 = XLSX.utils.aoa_to_sheet(s2Data);
   ws2['!cols'] = [{wch:5},{wch:12},{wch:24},{wch:8},{wch:9},{wch:14},{wch:16}];
   XLSX.utils.book_append_sheet(wb, ws2, 'Roving 攝影師明細');
 
-  // --- Download ---
-  const today = new Date();
-  const dateStr = today.getFullYear() + ('0'+(today.getMonth()+1)).slice(-2) + ('0'+today.getDate()).slice(-2);
+  var today = new Date();
+  var dateStr = today.getFullYear()+('0'+(today.getMonth()+1)).slice(-2)+('0'+today.getDate()).slice(-2);
   XLSX.writeFile(wb, 'PBBB_HR_'+dateStr+'.xlsx');
   showToast('✅ Excel 已匯出！');
 }
 
-// init
-addDailyRow();
+loadData();
 </script>
 </body>
 </html>
